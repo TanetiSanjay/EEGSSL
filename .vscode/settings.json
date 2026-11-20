@@ -7,9 +7,10 @@
         "**/Thumbs.db": true,
         
         "**/__pycache__": true,
-        ".venv"         : true,
+        ".venv"         : false,
         ".weights"      : false,
-        "README.md"     : true
+        "README.md"     : true,
 
+        "Data/MAT_CHUNK_EXTRACTED"  : true,
     }
 }

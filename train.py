@@ -10,7 +10,7 @@ from model.model_vq import VQ
 from model.model_neural_transformer import NTConfig
 from Util.ModelSurgery.neurolmvq_to_customfft import patch_vq
 from Util.DataLoader.ExtractedMAT_FFT.loader import create_distributed_dataloaders
-from Util.Trainer.recon_trainer import DistributedVQTrainer
+from Util.Trainer.VQ_trainer import DistributedVQTrainer
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -19,11 +19,11 @@ class TrainConfig:
     # Model & Data Paths
     vq_path     : str = ".weights/NeuroLm/checkpoints/VQ.pt"
     data_root   : str = "Data/MAT_CHUNK_EXTRACTED"
-    fft_dim     : int = 100
+    fft_dim     : int = 10
     n_channels  : int = 128
 
     # DataLoader & Data Split
-    batch_size  : int = 48
+    batch_size  : int = 64
     num_workers : int = 4
     val_split   : float = 0.1
     seed        : int = 42

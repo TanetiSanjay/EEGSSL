@@ -8,9 +8,9 @@ from scipy.io import loadmat
 from scipy.signal import resample_poly
 from tqdm import tqdm
 
-MAX_N = 4
-TARGET_FS = 200
-PATCH_SIZE = 200
+MAX_N      = 4
+TARGET_FS  = 250
+PATCH_SIZE = 10
 
 
 def find_mat_files(root: Path) -> list[Path]:
