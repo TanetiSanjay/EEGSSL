@@ -133,6 +133,86 @@ class LUNALoRAWrapper(nn.Module):
         self.model.save_pretrained(save_dir)
 
 
+def load_finetuned_luna_for_features(
+    base_weights_path   : str | None,
+    ckpt_path           : str,
+    n_chans             : int = 128,
+    n_times             : int = 120,
+    patch_size          : int = 40,
+    lora_r              : int = 16,
+    lora_alpha          : int = 32,
+    lora_dropout        : float = 0.05,
+    patch_recon         : bool  = True,
+    train_cross_attn    : bool  = True,
+    device              : str   = "cpu",
+):
+    device = torch.device(device)
+
+    base_model = LUNA(
+        n_chans     = n_chans,
+        n_times     = n_times,
+        patch_size  = patch_size,
+        n_outputs   = 0,
+        embed_dim   = 96,
+        num_queries = 6,
+        depth       = 10,
+    )
+
+    if base_weights_path is not None:
+
+        print("Loading base_path    :", base_weights_path)
+        base_sd = load_file(base_weights_path)
+        missing, unexpected = base_model.load_state_dict(base_sd, strict=False)
+        print("Missing keys count   :", len(missing))
+        print("Unexpected keys count:", len(unexpected))
+        print("\n\n")
+
+
+    wrapped_model = LUNALoRAWrapper(
+        base_model       = base_model,
+        num_channels     = n_chans,
+        lora_r           = lora_r,
+        lora_alpha       = lora_alpha,
+        lora_dropout     = lora_dropout,
+        target_modules   = "all-linear",
+        patch_recon      = patch_recon,
+        train_cross_attn = train_cross_attn,
+    ).to(device)
+
+    raw_ckpt = torch.load(ckpt_path, map_location=device)
+    if isinstance(raw_ckpt, dict):
+        for key in ("state_dict", "model_state_dict", "model"):
+            if key in raw_ckpt and isinstance(raw_ckpt[key], dict):
+                raw_ckpt = raw_ckpt[key]
+                break
+
+    missing, unexpected = wrapped_model.load_state_dict(raw_ckpt, strict=False)
+    if len(missing) > len(raw_ckpt) * 0.5:
+        missing, unexpected = wrapped_model.model.load_state_dict(raw_ckpt, strict=False)
+
+    print("Loaded checkpoint    :", ckpt_path)
+    print("Missing keys count   :", len(missing))
+    print("Unexpected keys count:", len(unexpected))
+
+    peft_model = wrapped_model.model
+    backbone = peft_model.merge_and_unload() if hasattr(peft_model, "merge_and_unload") else peft_model
+    luna_core = backbone.get_base_model() if hasattr(backbone, "get_base_model") else backbone
+
+    # Delete unused heads instead of setting nn.Identity()
+    if hasattr(luna_core, "decoder_head"):
+        del luna_core.decoder_head
+    if hasattr(luna_core, "final_layer"):
+        del luna_core.final_layer
+
+    # Return x_latent (post-norm features) directly instead of running decoder_head
+    def _return_norm_latent(self, x_latent, channel_locations_emb, channel_names):
+        return x_latent
+
+    luna_core._reconstruct = types.MethodType(_return_norm_latent, luna_core)
+    luna_core.eval()
+    return luna_core
+
+
 if __name__ == '__main__':
     device     = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     batch_size = 2
@@ -156,6 +236,11 @@ if __name__ == '__main__':
     ).to(device)
 
     wrapped_model.print_trainable_parameters()
+    
+    # wrapped_model = load_finetuned_luna_for_features(
+    #     ".weights/LUNA_WEIGHTS/LUNA_large.safetensors",
+    #     "runs/large_r16_mask50_zscore_lr5e-5_v1/checkpoints/best_test.pt",
+    # )
 
     x_signal        = torch.randn(batch_size, 128, 120, device = device)
     mask            = torch.zeros(batch_size, 128, 120, dtype = torch.bool, device = device)
