@@ -7,7 +7,7 @@
         "**/Thumbs.db": true,
         
         "**/__pycache__": true,
-        ".venv"         : false,
+        ".venv"         : true,
         ".weights"      : false,
         "README.md"     : true,
 
