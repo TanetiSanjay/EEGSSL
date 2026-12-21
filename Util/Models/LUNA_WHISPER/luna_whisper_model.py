@@ -10,8 +10,6 @@ if REPO_ROOT is None:
     raise RuntimeError("Could not find repo root (no 'Util/' in any parent of this file).")
 sys.path.insert(0, str(REPO_ROOT))
 
-from Util.Models.LUNA_PEFT.luna_peft import load_finetuned_luna_for_features
-
 import whisper
 import torch  
 import torch.nn as nn  
@@ -56,7 +54,7 @@ class LUNA_NeuralAdapter_Whisper(nn.Module):
     def __init__(
         self,
         base_weights_path   : str | None,
-        ckpt_path           : str,
+        ckpt_path           : str | None,
         adapter_module      : nn.Module | None,
         whisper_size        : str,
         whisper_path        : str | None,
@@ -79,6 +77,7 @@ class LUNA_NeuralAdapter_Whisper(nn.Module):
         whisper_lora_targets    : tuple = ("query", "key", "value", "out"),   # add "mlp" for the MLP linears too
         train_ctc_head          : bool  = True,
         upsample_factor         : int   = 20,     # stretch the EEG time axis before LUNA (1 = off)
+        use_luna                : bool  = False,   # False -> raw EEG goes straight into the adapter (LUNA never loaded)
     ):
         super().__init__()
         self.blank_idx      = blank_idx
@@ -88,28 +87,42 @@ class LUNA_NeuralAdapter_Whisper(nn.Module):
         self.train_ctc_head = train_ctc_head
         self.upsample_factor = upsample_factor
         self.patch_size      = patch_size
+        self.use_luna        = use_luna
 
-        self.luna_model = load_finetuned_luna_for_features(
-            base_weights_path, 
-            ckpt_path, 
-            n_chans      = n_chans, 
-            n_times      = n_times,
-            patch_size   = patch_size, 
-            lora_r       = lora_r, 
-            lora_alpha   = lora_alpha, 
-            lora_dropout = lora_dropout, 
-            device       = device,
-            patch_recon  = False
-        )
-        for p in self.luna_model.parameters():
-            p.requires_grad = False
-        self.luna_model.eval()
+        if use_luna:
+            from Util.Models.LUNA_PEFT.luna_peft import load_finetuned_luna_for_features
 
-        self.luna_dim = int(self.luna_model.norm.weight.shape[0])
+            self.luna_model = load_finetuned_luna_for_features(
+                base_weights_path, 
+                ckpt_path, 
+                n_chans      = n_chans, 
+                n_times      = n_times,
+                patch_size   = patch_size, 
+                lora_r       = lora_r, 
+                lora_alpha   = lora_alpha, 
+                lora_dropout = lora_dropout, 
+                device       = device,
+                patch_recon  = False
+            )
+            for p in self.luna_model.parameters():
+                p.requires_grad = False
+            self.luna_model.eval()
 
-        self.adapter_module = adapter_module if adapter_module is not None else nn.Sequential(
-            nn.Linear(self.luna_dim, self.n_mels),
-        )
+            self.luna_dim = int(self.luna_model.norm.weight.shape[0])
+
+            # LUNA path: adapter sees tokens (B, T_luna, D) -> (B, T_luna, 80)
+            self.adapter_module = adapter_module if adapter_module is not None else nn.Sequential(
+                nn.Linear(self.luna_dim, self.n_mels),
+            )
+        else:
+            self.luna_model = None
+
+            # raw-EEG path: adapter sees (B, C, T) -> (B, 80, T); temporal context comes from the convs
+            self.adapter_module = adapter_module if adapter_module is not None else nn.Sequential(
+                nn.Conv1d(n_chans, 128, kernel_size=7, padding=3),
+                nn.GELU(),
+                nn.Conv1d(128, self.n_mels, kernel_size=7, padding=3),
+            )
 
         self.whisper_encoder    = self.initialize_whisper(whisper_size, whisper_path, freeze_whisper, device)
         self._inject_whisper_lora(whisper_lora_r, whisper_lora_alpha, whisper_lora_dropout, whisper_lora_targets)
@@ -184,7 +197,8 @@ class LUNA_NeuralAdapter_Whisper(nn.Module):
 
     def train(self, mode: bool = True):
         super().train(mode)
-        self.luna_model.eval()      # frozen feature extractor: no dropout noise, deterministic features
+        if self.luna_model is not None:
+            self.luna_model.eval()  # frozen feature extractor: no dropout noise, deterministic features
         return self
 
 
@@ -231,10 +245,15 @@ class LUNA_NeuralAdapter_Whisper(nn.Module):
         channel_locations   : torch.Tensor,
         channel_names       : torch.Tensor,
     ) -> torch.Tensor:
-        feats = self._luna_tokens(x, mask, channel_locations, channel_names)  # (B, T_luna, D)
-        mel = self.adapter_module(feats)                   # (B, T_luna, 80)
-        mel = mel.transpose(1, 2)                          # (B, 80, T_luna)
+        if self.use_luna:
+            feats = self._luna_tokens(x, mask, channel_locations, channel_names)  # (B, T_luna, D)
+            mel = self.adapter_module(feats)               # (B, T_luna, 80)
+            mel = mel.transpose(1, 2)                      # (B, 80, T_luna)
+        else:
+            x, _ = self._upsample(x, mask) 
+            mel  = self.adapter_module(x)                   # raw EEG (B, C, T) -> (B, 80, T); mask / locs / names unused
         return F.interpolate(mel, size=self.n_frames, mode="linear", align_corners=False)
+        # return mel
 
 
     def encode(self, mel: torch.Tensor) -> torch.Tensor:
@@ -306,28 +325,29 @@ class LUNA_NeuralAdapter_Whisper(nn.Module):
 if __name__ == "__main__":
     chars       = ["<blank>", " ", "'"] + list("abcdefghijklmnopqrstuvwxyz")
     id_to_token = {i: c for i, c in enumerate(chars)}
-    token_to_id = {c: i for i, c in enumerate(chars)}
 
-    batch_size  = 1
+    batch_size  = 2
     device      = "cpu"
     vocab_size  = 16            
     blank_idx   = 0
+    n_times     = 1600
 
     model = LUNA_NeuralAdapter_Whisper(
-        "/speech/sanjay/Projects/EEGSSL/.weights/LUNA_WEIGHTS/LUNA_large.safetensors",
-            "/speech/sanjay/Projects/EEGSSL/runs/large_r16_mask50_zscore_lr5e-5_v1/checkpoints/best_test.pt",
+        None,
+        None,
         adapter_module    = None,
         whisper_size      = "small",
         whisper_path      = None,                       
         vocab_size        = vocab_size,
         blank_idx         = blank_idx,
-        freeze_whisper    = True,
+        n_chans           = 128,
         n_frames          = 3000,
         device            = device,
+        use_luna          = False,
     )
 
-    x_signal        = torch.randn(batch_size, 128, 120, device = device)
-    mask            = torch.zeros(batch_size, 128, 120, dtype = torch.bool, device = device)
+    x_signal        = torch.randn(batch_size, 128, n_times, device = device)
+    mask            = torch.zeros(batch_size, 128, n_times, dtype = torch.bool, device = device)
     channel_locs    = torch.randn(batch_size, 128, 3, device = device)
     channel_indices = torch.arange(128, dtype = torch.long, device = device)
 
@@ -339,7 +359,7 @@ if __name__ == "__main__":
         print(f"{step.__name__}: trainable = {n_tr:,} | groups = {sorted(set(names))}")
     model.set_step1()
 
-    print("LUNA tokens :", tuple(model._luna_tokens(x_signal, mask, channel_locs, channel_indices).shape))   # (B, T_luna, D)
+    print("mel         :", tuple(model.adapt(x_signal, mask, channel_locs, channel_indices).shape))   # (B, 80, n_frames)
 
     # forward -> CTC log-probs (T_enc, B, V)
     log_probs = model(
@@ -359,14 +379,12 @@ if __name__ == "__main__":
     loss     = ctc_loss(log_probs, targets, input_lengths, target_lengths)
     print("ctc loss  :", loss.item())
 
-    
     txt = model.transcribe(
         x_signal,
         mask              = mask,
         channel_locations = channel_locs,
         channel_names     = channel_indices,
         id_to_token       = id_to_token,
-        sep               = "",
+        sep               = " ",
     )
-    
     print("decoded   :", txt)

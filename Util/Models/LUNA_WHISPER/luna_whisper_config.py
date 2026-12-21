@@ -29,16 +29,17 @@ class LUNA_Whisper_TrainConfig:
     vocab_size        : int   = field(init=False)
 
     # ---- LUNA ----
+    use_luna          : bool  = False     # False -> raw EEG straight into the adapter (LUNA never loaded); True -> LUNA features
     num_channels      : int   = 128
     n_times           : int   = 1600       # <- set to your trial length (multiple of patch_size)
     model_size        : str   = "large"   # label only
-    base_weights_path : Optional[str] = ".weights/LUNA_WEIGHTS/LUNA_large.safetensors"
-    luna_ckpt_path    : str   = "runs/LUNA_PEFT/runs/large_r16_mask50_zscore_lr5e-5_v1/checkpoints/best_test.pt"
+    base_weights_path : Optional[str] = None
+    luna_ckpt_path    : str   = "runs/large_r16_mask50_zscore_lr5e-5_v1/checkpoints/best_test.pt"
     lora_r            : int   = 16
     lora_alpha        : int   = 32
     lora_dropout      : float = 0.05
     train_cross_attn  : bool  = True
-    upsample_factor   : int   = 1              # EEG time-axis stretch before LUNA (1 = off). Costly: LUNA sees T*k samples
+    upsample_factor   : int   = 10           # EEG time-axis stretch before LUNA (1 = off). Costly: LUNA sees T*k samples
 
     # ---- whisper / adapter ----
     whisper_size      : str   = "small"
@@ -52,8 +53,8 @@ class LUNA_Whisper_TrainConfig:
     n_frames          : int   = 3000           # 3000 -> 1500 encoder steps
 
     # ---- optimization ----
-    num_s1_epochs     : int   = 1              # stage 1: adapter + CTC head (no validation)
-    num_s2_epochs     : int   = 300             # stage 2: adapter + whisper LoRA (validation on)
+    num_s1_epochs     : int   = 5              # stage 1: adapter + CTC head (no validation)
+    num_s2_epochs     : int   = 100             # stage 2: adapter + whisper LoRA (validation on)
     learning_rate     : float = 1e-3
     learning_rate_s2  : float = 1e-4
     weight_decay      : float = 0.01
@@ -72,9 +73,9 @@ class LUNA_Whisper_TrainConfig:
     viz_num_samples   : int   = 4
 
     # ---- paths ----
-    output_dir        : str   = "runs/luna_whisper/runs1/outputs"
-    checkpoint_dir    : str   = "runs/luna_whisper/runs1/checkpoints"
-    log_dir           : str   = "runs/luna_whisper/runs1/logs"
+    output_dir        : str   = "runs/luna_whisper/runs2/outputs"
+    checkpoint_dir    : str   = "runs/luna_whisper/runs2/checkpoints"
+    log_dir           : str   = "runs/luna_whisper/runs2/logs"
     tb_dir            : Optional[str] = None   # defaults to <log_dir>/tensorboard
     resume_from       : Optional[str] = None
 
